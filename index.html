@@ -1942,7 +1942,7 @@ html&gt;body{padding:0}&lt;/style&gt;
     timeError.textContent = &#x27;&#x27;;
     return Math.round(value*60000);
   }
-  function readTasks() {
+  function readTasks(fresh = false) {
     const names = textarea.value.split(/\r?\n/).map(line=&gt;line.trim()).filter(Boolean);
     if (names.length&gt;50 || names.some(name=&gt;name.length&gt;200)) {
       textError.textContent = &#x27;Use até 50 tarefas, com até 200 caracteres por linha.&#x27;;
@@ -1986,7 +1986,7 @@ html&gt;body{padding:0}&lt;/style&gt;
         const originals = oldGaps.get(key) || [];
         if (originals.length!==indices.length) continue;
         indices.forEach((index,offset)=&gt;{
-          tasks[index] = {...originals[offset],text:names[index]};
+          tasks[index] = {...originals[offset],text:names[index],doneAt:null};
           used.add(originals[offset].id);
         });
       }
@@ -1995,8 +1995,10 @@ html&gt;body{padding:0}&lt;/style&gt;
     tasks.forEach((task,index)=&gt;{
       if (task) return;
       const renamed = used.size &amp;&amp; names.length===state.tasks.length ? unmatched.shift() : null;
-      tasks[index] = renamed ? {...renamed,text:names[index]} : {id:&#x27;t&#x27;+nextId++,text:names[index],doneAt:null};
+      tasks[index] = renamed ? {...renamed,text:names[index],doneAt:null} : {id:&#x27;t&#x27;+nextId++,text:names[index],doneAt:null};
     });
+    // Tarefas enviadas chegam sem check; só mantém o check de linha idêntica durante uma contagem em andamento.
+    if (fresh) tasks.forEach(task=&gt;{task.doneAt = null;});
     textError.textContent = &#x27;&#x27;;
     return {tasks,nextId};
   }
@@ -2005,7 +2007,7 @@ html&gt;body{padding:0}&lt;/style&gt;
     return candidate;
   }
   function applyTasks() {
-    const edited = readTasks();
+    const edited = readTasks(state.startedAt===null || !pendingTasks(state).length);
     if (!edited) return;
     const candidate = reschedule({...state,...edited},Date.now());
     commit(candidate,{syncText:true,message:&#x27;Lista atualizada.&#x27;});
@@ -2129,7 +2131,7 @@ html&gt;body{padding:0}&lt;/style&gt;
   });
   get(&#x27;start&#x27;).addEventListener(&#x27;click&#x27;,()=&gt;{
     if (state.startedAt !== null) return;
-    const duration = readDuration(); const edited = readTasks();
+    const duration = readDuration(); const edited = readTasks(true);
     if (duration===null || !edited) return;
     if (!edited.tasks.some(task=&gt;task.doneAt===null)) {textError.textContent = &#x27;Insira pelo menos uma tarefa pendente.&#x27;; return;}
     const now = Date.now();

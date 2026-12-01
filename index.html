@@ -1885,6 +1885,14 @@ html&gt;body{padding:0}&lt;/style&gt;
     return (negative &amp;&amp; seconds&gt;0 ? &#x27;-&#x27; : &#x27;&#x27;) + value;
   };
   const status = message =&gt; { get(&#x27;status&#x27;).textContent = message; };
+  // Avisa a página de fora (que controla a aba do navegador) qual é a tarefa atual e quando ela termina.
+  let lastTab = &#x27;&#x27;;
+  const reportTab = info =&gt; {
+    const key = JSON.stringify(info);
+    if (key===lastTab) return;
+    lastTab = key;
+    try { window.parent.postMessage({type:&#x27;tab-timer&#x27;,...info},&#x27;*&#x27;); } catch (_) {}
+  };
   const pendingTasks = model =&gt; model.tasks.filter(task=&gt;task.doneAt === null);
   function snapshot(model) {
     return {
@@ -2105,6 +2113,7 @@ html&gt;body{padding:0}&lt;/style&gt;
       phase = (started?(stageRemaining&lt;0?&#x27;late-&#x27;:&#x27;running-&#x27;):&#x27;ready-&#x27;)+first.id;
       message = !started?&#x27;Pronto para começar.&#x27;:stageRemaining&lt;0?&#x27;A tarefa atual passou do tempo previsto.&#x27;:&#x27;Tarefa atual: concluir até &#x27;+clock(firstEnd);
     }
+    reportTab({mode:!count?&#x27;empty&#x27;:allDone?&#x27;done&#x27;:(started&amp;&amp;remaining&lt;=0)?&#x27;expired&#x27;:started?&#x27;running&#x27;:&#x27;ready&#x27;,name:first?first.text:&#x27;&#x27;,end:firstEnd,slot,pending:pending.length});
     if (phase!==lastPhase) { lastPhase = phase; status(message); }
     const plans = new Map(pending.map((task,index)=&gt;[task.id,{index,start:started?state.planAnchor+slot*index:null,end:started?(index===pending.length-1?state.deadline:state.planAnchor+slot*(index+1)):null}]));
     const byId = new Map(state.tasks.map(task=&gt;[task.id,task]));
@@ -3043,6 +3052,57 @@ html&gt;body{padding:0}&lt;/style&gt;
       // Ignore missing or invalid cache entries and measure the live frame.
     }
   }
+  // Título da aba: "Nome abreviado · 12:34", calculado aqui fora a partir do horário de término,
+  // com um Worker como relógio para não sofrer o freio de timers das abas em segundo plano.
+  const baseTitle = document.title;
+  let tabInfo = null;
+  const shortName = (text) => {
+    const clean = String(text).replace(/\s+/g, " ").trim();
+    return clean.length > 22 ? clean.slice(0, 21).trimEnd() + "…" : clean;
+  };
+  const tabClock = (ms) => {
+    const seconds = Math.ceil(Math.max(0, ms) / 1000);
+    const hours = Math.floor(seconds / 3600);
+    const mm = String(Math.floor(seconds / 60) % 60).padStart(2, "0");
+    const ss = String(seconds % 60).padStart(2, "0");
+    return (hours ? String(hours).padStart(2, "0") + ":" : "") + mm + ":" + ss;
+  };
+  const renderTab = () => {
+    const info = tabInfo;
+    let title = baseTitle;
+    if (info?.mode === "running" && typeof info.end === "number") {
+      const left = info.end - Date.now();
+      title = (left < 0 ? "+" + tabClock(-left - 999) : tabClock(left)) + " · " + shortName(info.name);
+    } else if (info?.mode === "ready") {
+      title = "Pausado · " + shortName(info.name);
+    } else if (info?.mode === "expired") {
+      title = "Tempo encerrado · " + info.pending + (info.pending === 1 ? " pendente" : " pendentes");
+    } else if (info?.mode === "done") {
+      title = "✓ Tudo concluído";
+    }
+    if (document.title !== title) document.title = title;
+  };
+  globalThis.addEventListener("message", (event) => {
+    if (event.source !== frame.contentWindow) return;
+    const data = event.data;
+    if (data?.type !== "tab-timer" || typeof data.mode !== "string") return;
+    tabInfo = {
+      mode: data.mode,
+      name: typeof data.name === "string" ? data.name : "",
+      end: typeof data.end === "number" && Number.isFinite(data.end) ? data.end : null,
+      pending: Number.isFinite(data.pending) ? data.pending : 0,
+    };
+    renderTab();
+  });
+  try {
+    const tickerUrl = URL.createObjectURL(
+      new Blob(["setInterval(() => postMessage(0), 1000);"], { type: "text/javascript" }),
+    );
+    new Worker(tickerUrl).onmessage = renderTab;
+  } catch {
+    globalThis.setInterval(renderTab, 1000);
+  }
+  document.addEventListener("visibilitychange", renderTab);
   frame.srcdoc = frameHtml;
   delete frame.dataset.srcdoc;
 })();

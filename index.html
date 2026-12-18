@@ -1800,6 +1800,11 @@ html&gt;body{padding:0}&lt;/style&gt;
       &lt;div class=&quot;viz-stat-value tabular-nums&quot; data-ce=&quot;stage&quot;&gt;—&lt;/div&gt;
       &lt;div class=&quot;text-small ce-active-name&quot; data-ce=&quot;active-name&quot;&gt;Insira suas tarefas abaixo&lt;/div&gt;
     &lt;/div&gt;
+    &lt;div class=&quot;card viz-stat&quot;&gt;
+      &lt;div class=&quot;text-muted&quot; data-ce=&quot;spent-label&quot;&gt;Tempo total gasto&lt;/div&gt;
+      &lt;div class=&quot;viz-stat-value tabular-nums&quot; data-ce=&quot;spent&quot;&gt;00:00&lt;/div&gt;
+      &lt;div class=&quot;text-small text-muted tabular-nums&quot; data-ce=&quot;plan&quot;&gt;Original 20:00&lt;/div&gt;
+    &lt;/div&gt;
   &lt;/div&gt;
   &lt;div class=&quot;ce-time-editor&quot;&gt;
     &lt;label class=&quot;form-label&quot; for=&quot;ce-minutes&quot; data-ce=&quot;minutes-label&quot;&gt;Tempo disponível (minutos)&lt;/label&gt;
@@ -1807,9 +1812,9 @@ html&gt;body{padding:0}&lt;/style&gt;
       &lt;div class=&quot;ce-number-field&quot;&gt;&lt;input id=&quot;ce-minutes&quot; class=&quot;form-control&quot; type=&quot;number&quot; min=&quot;0.1&quot; max=&quot;1440&quot; step=&quot;any&quot; value=&quot;20&quot; inputmode=&quot;decimal&quot; aria-describedby=&quot;ce-time-help ce-time-error&quot;&gt;&lt;/div&gt;
       &lt;button type=&quot;button&quot; class=&quot;btn&quot; data-ce=&quot;apply-time&quot;&gt;Aplicar tempo&lt;/button&gt;
       &lt;span data-ce=&quot;start-wrap&quot;&gt;&lt;button type=&quot;button&quot; class=&quot;btn btn-primary&quot; data-ce=&quot;start&quot;&gt;Iniciar&lt;/button&gt;&lt;/span&gt;
-      &lt;span data-ce=&quot;stop-wrap&quot; hidden&gt;&lt;button type=&quot;button&quot; class=&quot;btn&quot; data-ce=&quot;stop&quot; data-tooltip=&quot;Para a contagem e restaura o tempo configurado, mantendo as tarefas&quot;&gt;Parar e zerar&lt;/button&gt;&lt;/span&gt;
+      &lt;span data-ce=&quot;stop-wrap&quot; hidden&gt;&lt;button type=&quot;button&quot; class=&quot;btn&quot; data-ce=&quot;stop&quot; data-tooltip=&quot;Para a contagem e restaura o tempo original, mantendo as tarefas e o total gasto&quot;&gt;Parar e zerar&lt;/button&gt;&lt;/span&gt;
     &lt;/div&gt;
-    &lt;div class=&quot;text-small text-muted ce-help&quot; id=&quot;ce-time-help&quot;&gt;Durante a contagem, aplicar tempo define os minutos restantes a partir de agora.&lt;/div&gt;
+    &lt;div class=&quot;text-small text-muted ce-help&quot; id=&quot;ce-time-help&quot;&gt;Durante a contagem, aplicar tempo define os minutos restantes a partir de agora. O tempo original e o total gasto continuam registrados.&lt;/div&gt;
     &lt;div class=&quot;text-destructive&quot; id=&quot;ce-time-error&quot; role=&quot;alert&quot;&gt;&lt;/div&gt;
   &lt;/div&gt;
   &lt;div class=&quot;ce-text-editor&quot;&gt;
@@ -1866,7 +1871,7 @@ html&gt;body{padding:0}&lt;/style&gt;
   const encoder = new TextEncoder();
   const minMs = 6000;
   const maxMs = 1440 * 60000;
-  let state = {key:storageKey,revision:0,configuredMs:1200000,startedAt:null,deadline:null,planAnchor:null,nextId:1,tasks:[]};
+  let state = {key:storageKey,revision:0,configuredMs:1200000,startedAt:null,deadline:null,planAnchor:null,lastRun:null,nextId:1,tasks:[]};
   let rows = [];
   let textDirty = false;
   let timeDirty = false;
@@ -1892,6 +1897,20 @@ html&gt;body{padding:0}&lt;/style&gt;
     if (key===lastTab) return;
     lastTab = key;
     try { window.parent.postMessage({type:&#x27;tab-timer&#x27;,...info},&#x27;*&#x27;); } catch (_) {}
+  };
+  // configuredMs guarda sempre o tempo original; o extra é o que o prazo cresceu (ou encolheu) além dele.
+  // Com tudo concluído, o gasto congela na hora da última conclusão.
+  function runSummary(model, now) {
+    const allDone = model.tasks.length&gt;0 &amp;&amp; !pendingTasks(model).length;
+    const end = allDone ? Math.max(...model.tasks.map(task=&gt;task.doneAt)) : now;
+    return {spentMs:Math.max(0,end-model.startedAt),originalMs:model.configuredMs,plannedMs:model.deadline-model.startedAt};
+  }
+  const planText = ({originalMs,plannedMs}) =&gt; {
+    const original = Math.ceil(originalMs/1000)*1000;
+    const planned = Math.ceil(plannedMs/1000)*1000;
+    const extra = planned-original;
+    if (!extra) return &#x27;Original &#x27;+format(original);
+    return &#x27;Original &#x27;+format(original)+(extra&gt;0?&#x27; + extra &#x27;:&#x27; − redução &#x27;)+format(Math.abs(extra))+&#x27; = &#x27;+format(planned);
   };
   const pendingTasks = model =&gt; model.tasks.filter(task=&gt;task.doneAt === null);
   function snapshot(model) {
@@ -1920,9 +1939,12 @@ html&gt;body{padding:0}&lt;/style&gt;
     if (encoder.encode(JSON.stringify(value)).length&gt;16000) return false;
     const largestId = Math.max(0,...saved.tasks.map(task=&gt;Number(task.id.slice(1))));
     if (!Number.isSafeInteger(largestId) || largestId&gt;1000000000) return false;
+    const run = saved.lastRun;
+    const validRun = !started &amp;&amp; run &amp;&amp; [run.spentMs,run.originalMs,run.plannedMs].every(ms=&gt;Number.isFinite(ms) &amp;&amp; ms&gt;=0);
     state = {key:storageKey,revision:saved.revision,configuredMs:saved.configuredMs,
       startedAt:started?saved.startedAt:null,deadline:started?saved.deadline:null,
       planAnchor:started?Math.min(saved.deadline,Math.max(saved.startedAt,saved.planAnchor)):null,
+      lastRun:validRun?{spentMs:run.spentMs,originalMs:run.originalMs,plannedMs:run.plannedMs}:null,
       nextId:Math.max(largestId+1,Number.isSafeInteger(saved.nextId)?saved.nextId:1),
       tasks:saved.tasks.map(task=&gt;({id:task.id,text:task.text,doneAt:task.doneAt}))};
     return true;
@@ -2080,6 +2102,10 @@ html&gt;body{padding:0}&lt;/style&gt;
     const firstEnd = started &amp;&amp; first ? state.planAnchor+slot : null;
     get(&#x27;total&#x27;).textContent = format(remaining);
     get(&#x27;deadline&#x27;).textContent = started ? &#x27;Prazo: &#x27;+clock(state.deadline)+&#x27; · Fortaleza&#x27; : &#x27;Começa ao clicar em Iniciar&#x27;;
+    const run = started ? runSummary(state,now) : state.lastRun;
+    get(&#x27;spent-label&#x27;).textContent = !started &amp;&amp; run ? &#x27;Gasto na última contagem&#x27; : &#x27;Tempo total gasto&#x27;;
+    get(&#x27;spent&#x27;).textContent = format(run ? Math.floor(run.spentMs/1000)*1000 : 0);
+    get(&#x27;plan&#x27;).textContent = planText(run || {originalMs:state.configuredMs,plannedMs:state.configuredMs});
     get(&#x27;minutes-label&#x27;).textContent = started ? &#x27;Definir tempo restante (minutos)&#x27; : &#x27;Tempo disponível (minutos)&#x27;;
     get(&#x27;start-wrap&#x27;).hidden = started;
     get(&#x27;start&#x27;).disabled = !textDirty &amp;&amp; !pending.length;
@@ -2135,9 +2161,11 @@ html&gt;body{padding:0}&lt;/style&gt;
   get(&#x27;apply-time&#x27;).addEventListener(&#x27;click&#x27;,()=&gt;{
     const duration = readDuration(); if (duration===null) return;
     const now = Date.now();
-    const candidate = {...state,configuredMs:duration};
-    if (candidate.startedAt !== null) {candidate.deadline = now+duration; candidate.planAnchor = now;}
-    commit(candidate,{syncTime:true,message:&#x27;Tempo atualizado.&#x27;});
+    if (state.startedAt===null) {
+      commit({...state,configuredMs:duration},{syncTime:true,message:&#x27;Tempo atualizado.&#x27;});
+      return;
+    }
+    if (commit({...state,deadline:now+duration,planAnchor:now},{message:&#x27;Tempo atualizado. O original de &#x27;+format(state.configuredMs)+&#x27; continua registrado.&#x27;})) timeDirty = false;
   });
   get(&#x27;start&#x27;).addEventListener(&#x27;click&#x27;,()=&gt;{
     if (state.startedAt !== null) return;
@@ -2145,11 +2173,12 @@ html&gt;body{padding:0}&lt;/style&gt;
     if (duration===null || !edited) return;
     if (!edited.tasks.some(task=&gt;task.doneAt===null)) {textError.textContent = &#x27;Insira pelo menos uma tarefa pendente.&#x27;; return;}
     const now = Date.now();
-    commit({...state,...edited,configuredMs:duration,startedAt:now,deadline:now+duration,planAnchor:now},{syncText:true,syncTime:true});
+    commit({...state,...edited,configuredMs:duration,startedAt:now,deadline:now+duration,planAnchor:now,lastRun:null},{syncText:true,syncTime:true});
   });
   get(&#x27;stop&#x27;).addEventListener(&#x27;click&#x27;,()=&gt;{
     if (state.startedAt === null) return;
-    if (commit({...state,startedAt:null,deadline:null,planAnchor:null},{message:&#x27;Contagem parada. Clique em Iniciar para recomeçar.&#x27;})) {
+    const lastRun = runSummary(state,Date.now());
+    if (commit({...state,startedAt:null,deadline:null,planAnchor:null,lastRun},{syncTime:!timeDirty,message:&#x27;Contagem parada. Clique em Iniciar para recomeçar.&#x27;})) {
       if (!get(&#x27;start&#x27;).disabled) get(&#x27;start&#x27;).focus({preventScroll:true});
       else minutes.focus({preventScroll:true});
     }
